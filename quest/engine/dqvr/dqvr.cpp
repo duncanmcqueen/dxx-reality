@@ -6199,9 +6199,34 @@ struct PanelPlace
 	V3 normal() const { return normalize(cross(up, right)); }	// towards you (Descent's axes are left-handed)
 };
 
+struct PanelFrame
+{
+	V3 eye{}, right{1, 0, 0}, up{0, 1, 0}, forward{0, 0, 1};
+	V3 point(const V3 &p) const { return eye + right * p.x + up * p.y + forward * p.z; }
+	V3 direction(const V3 &v) const { return right * v.x + up * v.y + forward * v.z; }
+};
+
+PanelFrame panel_frame()
+{
+	PanelFrame frame;
+#if DQ_OCULUS_GO
+	dqvr_eye_view_t v;
+	dqvr_eye_view(0, &v);
+	if (v.fvec[0] * v.fvec[0] + v.fvec[1] * v.fvec[1] + v.fvec[2] * v.fvec[2] > 0.5f)
+	{
+		frame.eye = {v.position[0], v.position[1], v.position[2]};
+		frame.right = {v.rvec[0], v.rvec[1], v.rvec[2]};
+		frame.up = {v.uvec[0], v.uvec[1], v.uvec[2]};
+		frame.forward = {v.fvec[0], v.fvec[1], v.fvec[2]};
+	}
+#endif
+	return frame;
+}
+
 PanelPlace screen_place()
 {
-	return {{0, 0, SCREEN_PANEL_DISTANCE}, {1, 0, 0}, {0, 1, 0}, SCREEN_PANEL_WIDTH, SCREEN_PANEL_HEIGHT};
+	const PanelFrame frame = panel_frame();
+	return {frame.point({0, 0, SCREEN_PANEL_DISTANCE}), frame.right, frame.up, SCREEN_PANEL_WIDTH, SCREEN_PANEL_HEIGHT};
 }
 
 // The panel over the game (dqvr_set_menu_over_game): smaller and lower, the
@@ -6219,8 +6244,9 @@ PanelPlace over_game_place()
 // The controls' reminder: under the screen, upright, at its distance.
 PanelPlace hint_place()
 {
-	return {{0, -(SCREEN_PANEL_HEIGHT / 2 + HINT_GAP + HINT_PANEL_HEIGHT / 2), SCREEN_PANEL_DISTANCE}, {1, 0, 0}, {0, 1, 0}, SCREEN_PANEL_WIDTH,
-		HINT_PANEL_HEIGHT};
+	const PanelFrame frame = panel_frame();
+	return {frame.point({0, -(SCREEN_PANEL_HEIGHT / 2 + HINT_GAP + HINT_PANEL_HEIGHT / 2), SCREEN_PANEL_DISTANCE}), frame.right, frame.up,
+		SCREEN_PANEL_WIDTH, HINT_PANEL_HEIGHT};
 }
 
 PanelPlace keyboard_place()
@@ -6229,7 +6255,8 @@ PanelPlace keyboard_place()
 	const V3 centre{0, KEYBOARD_PANEL_Y, KEYBOARD_PANEL_Z};
 	const V3 towards_eye = normalize(V3{0, -KEYBOARD_PANEL_Y, -KEYBOARD_PANEL_Z});
 	const V3 up = normalize(V3{0, -towards_eye.z, towards_eye.y});
-	return {centre, {1, 0, 0}, up, KEYBOARD_PANEL_WIDTH, KEYBOARD_PANEL_HEIGHT};
+	const PanelFrame frame = panel_frame();
+	return {frame.point(centre), frame.right, frame.direction(up), KEYBOARD_PANEL_WIDTH, KEYBOARD_PANEL_HEIGHT};
 }
 
 // A panel's pose in OpenXR's tracking space (x right, y up, z back), from the
