@@ -1671,6 +1671,16 @@ struct controls_items
 	enum
 	{
 		intro,
+#if DQ_OCULUS_GO
+		go_modes,
+		go_wrist,
+		go_gaze,
+		go_free,
+		go_vignette,
+		go_axes,
+		go_gestures,
+		go_blank,
+#endif
 		first_action,
 		automap = first_action + DQVR_DOS,
 		blank,
@@ -1681,9 +1691,22 @@ struct controls_items
 	};
 	std::array<newmenu_item, count> m;
 	std::array<std::array<char, 64>, DQVR_DOS + 1> labels;
+#if DQ_OCULUS_GO
+	std::array<std::array<char, 112>, 2> go_help;
+#endif
 	controls_items()
 	{
 		nm_set_item_text(m[intro], "Choose one, then press its new button");
+#if DQ_OCULUS_GO
+		nm_set_item_text(m[go_modes], "Go flight profile");
+		nm_set_item_radio(m[go_wrist], "Original wrist tilt / stick", 0, 0);
+		nm_set_item_radio(m[go_gaze], "Eyes fly: wrist thrust/roll, thumb slides", 0, 0);
+		nm_set_item_radio(m[go_free], "Free look: thumb pitch/yaw, wrist thrust/roll", 0, 0);
+		nm_set_item_checkbox(m[go_vignette], "Optional comfort vignette with strong roll/slide", 0);
+		nm_set_item_text(m[go_axes], go_help[0].data());
+		nm_set_item_text(m[go_gestures], go_help[1].data());
+		nm_set_item_text(m[go_blank], "");
+#endif
 		// Laid out with the longest button's name (the box keeps its size).
 		for (int i = 0; i <= DQVR_DOS; ++i)
 		{
@@ -1695,10 +1718,26 @@ struct controls_items
 		nm_set_item_menu(m[reset], "Reset to defaults");
 		nm_set_item_text(m[blank2], "");
 		nm_set_item_text(m[fixed], "Sticks: fly and turn.  Menu button: the game's menu.");
+#if DQ_OCULUS_GO
+		nm_set_item_text(m[fixed], "Button remapping below applies to Original wrist tilt / stick only.");
+#endif
 	}
 	void refresh()
 	{
 		const auto &s = *dqvr_settings();
+#if DQ_OCULUS_GO
+		m[go_wrist].value = s.go_flight_mode == 0;
+		m[go_gaze].value = s.go_flight_mode == 1;
+		m[go_free].value = s.go_flight_mode == 2;
+		m[go_vignette].value = s.go_comfort_vignette;
+		std::snprintf(go_help[0].data(), go_help[0].size(), "%s",
+			s.go_flight_mode == 1 ? "Look to fly; wrist pitch goes forward/back; roll banks; release thumb to stop sliding." :
+			s.go_flight_mode == 2 ? "Drag thumb to pitch/yaw; release for level flight. Wrist pitch controls forward/back thrust." :
+				"Original tilt pitch/turn. Select a flight profile above to try the new controls.");
+		std::snprintf(go_help[1].data(), go_help[1].size(), "%s",
+			s.go_flight_mode == 0 ? "Original: Back opens the game menu; button remapping below applies in flight." :
+				"Back: missile, hold flare, double tap menu. Click+trigger: Boost. Click+Back: map, hold rear.");
+#endif
 		for (int i = 0; i <= DQVR_DOS; ++i)
 			std::snprintf(labels[i].data(), labels[i].size(), "%s\t%s", i < DQVR_DOS ? dqvr_action_name(i) : "Automap (hold)",
 				dqvr_button_name(i < DQVR_DOS ? s.control[i] : s.automap_button));
@@ -1779,6 +1818,18 @@ window_event_result controls_menu::event_handler(const d_event &event)
 		case event_type::window_activated:
 			refresh();
 			break;
+#if DQ_OCULUS_GO
+		case event_type::newmenu_changed:
+		{
+			const auto citem = static_cast<const d_change_event &>(event).citem;
+			if (citem >= go_wrist && citem <= go_free)
+				dqvr_set_go_flight_mode(citem - go_wrist);
+			else if (citem == go_vignette)
+				dqvr_set_go_comfort_vignette(m[go_vignette].value);
+			refresh();
+			return window_event_result::handled;
+		}
+#endif
 		case event_type::newmenu_selected:
 		{
 			const auto citem = static_cast<const d_select_event &>(event).citem;

@@ -251,6 +251,8 @@ bool rightAction(const GoAction &action)
 
 XrVector2f stickValue(const GoAction &action, const InputSnapshot &in)
 {
+	if (action.name == "go_touchpad")
+		return in.touch ? XrVector2f{in.x, in.y} : XrVector2f{0, 0};
 	if (!in.touch)
 		return {0, 0};
 	const bool left = !rightAction(action);
@@ -266,9 +268,20 @@ float floatValue(const GoAction &action, const InputSnapshot &input)
 	return 0;
 }
 
+bool boolValue(const GoAction &action, const InputSnapshot &input)
+{
+	if (action.name == "menu" || action.name == "go_back")
+		return input.back;
+	if (action.name == "right_stick_click")
+		return input.click;
+	if (action.name == "go_touchpad_touch")
+		return input.touch;
+	return false;
+}
+
 bool boolValue(const GoAction &action)
 {
-	return action.name == "menu" ? go.current.back : false;
+	return boolValue(action, go.current);
 }
 
 XrResult unavailableIfNoSession()
@@ -925,9 +938,7 @@ XRAPI_ATTR XrResult XRAPI_CALL goActionBoolean(XrSession, const XrActionStateGet
 		return result;
 	const auto *action = object<GoAction>(info->action);
 	const bool current = boolValue(*action);
-	bool previous = false;
-	if (action->name == "menu")
-		previous = go.previous.back;
+	const bool previous = boolValue(*action, go.previous);
 	state->currentState = state->isActive && current ? XR_TRUE : XR_FALSE;
 	state->changedSinceLastSync = current != previous ? XR_TRUE : XR_FALSE;
 	return XR_SUCCESS;

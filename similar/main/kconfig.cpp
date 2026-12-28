@@ -1887,7 +1887,7 @@ static void descentquest_add_vr_controls(control_info &Controls, const fix frame
 	 * steadier horizon is easier on the stomach. */
 	const float roll_smoothing{settings.roll_smoothing > 0 ? 1 - std::exp(-f2fl(frametime) / settings.roll_smoothing) : 1.0f};
 	const float *const act{in.action};	/* (build 104) each action from its button */
-	roll_rate += ((act[DQVR_DO_ROLL_LEFT] - act[DQVR_DO_ROLL_RIGHT]) * settings.turn_speed * settings.roll_speed - roll_rate) * roll_smoothing;
+	roll_rate += ((settings.go_flight_mode != 0 ? in.go_roll : act[DQVR_DO_ROLL_LEFT] - act[DQVR_DO_ROLL_RIGHT]) * settings.turn_speed * settings.roll_speed - roll_rate) * roll_smoothing;
 	const float roll{roll_rate};	/* + = left */
 	const float slide_up{act[DQVR_DO_SLIDE_UP] - act[DQVR_DO_SLIDE_DOWN]};
 	/* In the automap the sticks turn, zoom and slide the map, whichever
@@ -1907,9 +1907,9 @@ static void descentquest_add_vr_controls(control_info &Controls, const fix frame
 		add(Controls.pitch_time, steer[0]);
 		add(Controls.heading_time, steer[1]);
 		add(Controls.bank_time, steer[2]);
-		add(Controls.forward_thrust_time, in.left_stick[1]);
-		add(Controls.sideways_thrust_time, in.right_stick[0]);
-		add(Controls.vertical_thrust_time, in.right_stick[1] + slide_up);
+		add(Controls.forward_thrust_time, settings.go_flight_mode != 0 ? in.go_thrust : in.left_stick[1]);
+		add(Controls.sideways_thrust_time, in.go_slide[0]);
+		add(Controls.vertical_thrust_time, in.go_slide[1] + slide_up);
 	}
 	else
 	{
@@ -1917,16 +1917,21 @@ static void descentquest_add_vr_controls(control_info &Controls, const fix frame
 			dqvr_reset_body();	/* stick steering has no body frame */
 		add(Controls.pitch_time, follow(pitch_rate, in.right_stick[1]));
 		add(Controls.heading_time, follow(heading_rate, in.right_stick[0]));
-		add(Controls.forward_thrust_time, in.left_stick[1]);
-		add(Controls.sideways_thrust_time, in.left_stick[0]);
-		add(Controls.vertical_thrust_time, slide_up);
+		add(Controls.forward_thrust_time, settings.go_flight_mode != 0 ? in.go_thrust : in.left_stick[1]);
+		add(Controls.sideways_thrust_time, settings.go_flight_mode == 1 ? in.go_slide[0] : in.left_stick[0]);
+		add(Controls.vertical_thrust_time, settings.go_flight_mode == 1 ? in.go_slide[1] : slide_up);
 		add(Controls.bank_time, roll);
 	}
+	// Descent 1 has no afterburner: Boost deliberately uses its ordinary
+	// forward thrust, without adding another flight or resource mechanic.
+	if (in.go_boost)
+		Controls.forward_thrust_time = frametime;
 	Controls.state.fire_primary = act[DQVR_DO_FIRE_PRIMARY] > 0.5f;
 	Controls.state.fire_secondary = act[DQVR_DO_FIRE_SECONDARY] > 0.5f;
+	Controls.state.rear_view = in.go_rear_view;
 	/* Its button held (Y): the automap (build 75); in it, that button or B
 	 * leaves it. */
-	if (in.automap_pressed || (Automap_active && (in.automap_tapped || in.b_pressed)))
+	if (in.automap_pressed || (Automap_active && (in.automap_tapped || in.b_pressed || in.go_back_pressed)))
 		Controls.state.automap = 1;
 	/* By default the right hand (B) the primary weapons, the left (Y) the
 	 * secondary, as the cockpit shows them and the triggers fire them

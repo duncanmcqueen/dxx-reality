@@ -13,6 +13,10 @@
  */
 #pragma once
 
+#ifndef DQ_OCULUS_GO
+#define DQ_OCULUS_GO 0
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -108,8 +112,10 @@ float dqvr_units_per_meter(void);
 struct dqvr_settings_t
 {
 	float units_per_meter;	/* world scale: smaller makes the mine look bigger */
-	int head_steering;	/* 0: the sticks turn the ship; 1: the ship follows your gaze (from
-				 * build 122 always 0: not offered, dxx-reality.ini's line ignored) */
+	int head_steering;	/* 0: the sticks turn the ship; 1: the ship follows your gaze.
+				 * On Quest, fixed at 0. On Go, chosen by go_flight_mode. */
+	int go_flight_mode;	/* Go only: 0 stick/wrist tilt, 1 gaze flight, 2 free-look flight */
+	int go_comfort_vignette;	/* Go only: optional edge dimming during strong roll/slide */
 	int reticle;	/* gunsight: 0 none, 1 Descent's own, 2 a small plus */
 	float reticle_size;	/* Descent's reticle, as a fraction of its size in the original's view */
 	float reticle_opacity;	/* 0..1 */
@@ -473,6 +479,8 @@ void dqvr_set_corners(int count, const float *planes);
  * in and out, and paused while (and just after) you roll. */
 float dqvr_level_roll(float delta_degrees, int rolling, float frametime);
 void dqvr_set_head_steering(int on);
+void dqvr_set_go_flight_mode(int mode);
+void dqvr_set_go_comfort_vignette(int on);
 
 /* The look (the left menu button cycles it): ours; Descent's own, for
  * comparison: every enhancement off at once, as if those settings were off
@@ -684,6 +692,11 @@ struct dqvr_input_t
 	 * hard; the rest 0 or 1); and a single-press action's press. */
 	float action[DQVR_DOS];
 	int action_pressed[DQVR_DOS];
+	/* Oculus Go's optional flight profiles. Zero when those are not selected.
+	 * go_roll: positive banks left. go_slide is relative drag displacement;
+	 * go_rear_view is held, not a toggle. */
+	float go_thrust, go_roll, go_slide[2];
+	int go_boost, go_rear_view, go_back_pressed;
 };
 int dqvr_get_input(struct dqvr_input_t *input);
 

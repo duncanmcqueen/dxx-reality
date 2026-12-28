@@ -231,6 +231,9 @@ enum Action
 	MENU,
 	LEFT_AIM, RIGHT_AIM,
 	HAPTIC_LEFT, HAPTIC_RIGHT,
+#if DQ_OCULUS_GO
+	GO_TOUCHPAD, GO_TOUCHPAD_TOUCH, GO_BACK,
+#endif
 	ACTION_COUNT
 };
 
@@ -260,6 +263,11 @@ const ActionInfo action_info[ACTION_COUNT] = {
 	{"right_aim", "Point (right)", XR_ACTION_TYPE_POSE_INPUT, "/user/hand/right/input/aim/pose"},
 	{"haptic_left", "Vibration (left)", XR_ACTION_TYPE_VIBRATION_OUTPUT, "/user/hand/left/output/haptic"},
 	{"haptic_right", "Vibration (right)", XR_ACTION_TYPE_VIBRATION_OUTPUT, "/user/hand/right/output/haptic"},
+#if DQ_OCULUS_GO
+	{"go_touchpad", "Go relative touchpad", XR_ACTION_TYPE_VECTOR2F_INPUT, "/user/hand/right/input/thumbstick"},
+	{"go_touchpad_touch", "Go relative touchpad contact", XR_ACTION_TYPE_BOOLEAN_INPUT, "/user/hand/right/input/thumbstick/touch"},
+	{"go_back", "Go dedicated flight Back gesture", XR_ACTION_TYPE_BOOLEAN_INPUT, "/user/hand/left/input/menu/click"},
+#endif
 };
 
 constexpr float DEAD_ZONE = 0.15f;
@@ -2520,6 +2528,9 @@ XrVector3f rotate(const XrQuaternionf &q, const XrVector3f &v)
 }
 
 #if DQ_OCULUS_GO
+void go_reset_control_state();
+void queue_key(int key);
+
 XrQuaternionf go_quaternion_inverse(const XrQuaternionf &q)
 {
 	const float length_squared = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
@@ -2547,9 +2558,9 @@ void go_reset_tilt_origin()
 	go_tilt_origin_known = false;
 }
 
-void go_tilt_steering(float out[2])
+void go_tilt_steering(float out[4])
 {
-	out[0] = out[1] = 0;
+	out[0] = out[1] = out[2] = out[3] = 0;
 	if (vr.aim_space[1] == XR_NULL_HANDLE || !pxrLocateSpace || pointer_was_shown())
 	{
 		go_reset_tilt_origin();
@@ -2578,6 +2589,127 @@ void go_tilt_steering(float out[2])
 	const XrVector3f direction = rotate(difference, {0, 0, -1});
 	out[0] = dead_zone(std::clamp(direction.x * 2.0f, -1.0f, 1.0f));
 	out[1] = dead_zone(std::clamp(-direction.y * 2.0f, -1.0f, 1.0f));
+	// At the captured neutral: no motion. Pushing the wand's nose away gives
+	// forward thrust; pulling it back gives reverse. Roll is bank angle,
+	// clamped at 45 degrees, rather than unbounded quaternion components.
+	out[2] = dead_zone(std::clamp(-direction.y * 1.5f, -1.0f, 1.0f));
+	const XrVector3f right = rotate(difference, {1, 0, 0});
+	const float bank = std::atan2(right.y, right.x) * (4.0f / static_cast<float>(M_PI));
+	out[3] = dead_zone(std::clamp(bank, -1.0f, 1.0f));
+}
+
+// Touching afresh does not preserve the old finger position or command.
+struct GoRelativePad
+{
+	bool touching = false;
+	float origin[2] = {};
+};
+
+GoRelativePad go_pad;
+
+void go_relative_pad(bool touched, const float at[2], float gain, float out[2])
+{
+	out[0] = out[1] = 0;
+	if (!touched)
+	{
+		go_pad.touching = false;
+		return;
+	}
+	if (!go_pad.touching)
+	{
+		go_pad.touching = true;
+		std::copy(at, at + 2, go_pad.origin);
+		return;
+	}
+	out[0] = dead_zone(std::clamp((at[0] - go_pad.origin[0]) * gain, -1.0f, 1.0f));
+	out[1] = dead_zone(std::clamp((at[1] - go_pad.origin[1]) * gain, -1.0f, 1.0f));
+}
+
+struct GoBackGesture
+{
+	bool ready = false;
+	bool down = false, modified = false, long_sent = false;
+	double since = 0, tap_at = -1;
+};
+
+GoBackGesture go_back;
+constexpr double GO_BACK_HOLD_SECONDS = 0.35;
+constexpr double GO_BACK_DOUBLE_SECONDS = 0.30;
+float go_comfort_strength = 0;
+double go_comfort_at = -1;
+
+void go_reset_control_state()
+{
+	go_pad = {};
+	go_back = {};
+	go_comfort_strength = 0;
+	go_comfort_at = -1;
+}
+
+void go_back_gesture(dqvr_input_t &input, bool down, bool modifier)
+{
+	const double now = seconds_now();
+	if (!go_back.ready)
+	{
+		input.go_back_pressed = 0;
+		if (!down)
+			go_back.ready = true;
+		return;
+	}
+	if (down && !go_back.down)
+	{
+		go_back.down = true;
+		go_back.modified = modifier;
+		go_back.long_sent = false;
+		go_back.since = now;
+		if (!modifier && go_back.tap_at >= 0 && now - go_back.tap_at <= GO_BACK_DOUBLE_SECONDS)
+		{
+			// First-tap secondary fire is immediate, so it cannot be recalled.
+			queue_key(DQVR_KEY_ESCAPE);
+			input.menu_pressed = 1;
+			go_back.tap_at = -1;
+		}
+	}
+	else if (down)
+	{
+		if (!go_back.long_sent && now - go_back.since >= GO_BACK_HOLD_SECONDS)
+		{
+			go_back.long_sent = true;
+			if (!go_back.modified)
+				input.action_pressed[DQVR_DO_FLARE] = 1;
+		}
+		input.go_rear_view = go_back.modified && go_back.long_sent;
+	}
+	else if (go_back.down)
+	{
+		if (!go_back.long_sent)
+		{
+			if (go_back.modified)
+				input.automap_pressed = 1;
+			else
+				go_back.tap_at = now;
+		}
+		go_back.down = false;
+	}
+	if (go_back.tap_at >= 0 && now - go_back.tap_at > GO_BACK_DOUBLE_SECONDS)
+		go_back.tap_at = -1;
+}
+
+void go_update_comfort(const dqvr_input_t &input)
+{
+	const double now = seconds_now();
+	if (!dqvr_settings()->go_comfort_vignette)
+	{
+		go_comfort_strength = 0;
+		go_comfort_at = -1;
+		return;
+	}
+	const float slide = std::sqrt(input.go_slide[0] * input.go_slide[0] + input.go_slide[1] * input.go_slide[1]);
+	const float motion = std::max(std::fabs(input.go_roll), slide);
+	const float target = 0.85f * std::clamp((motion - 0.25f) / 0.75f, 0.0f, 1.0f);
+	const double elapsed = go_comfort_at < 0 ? 0 : std::clamp(now - go_comfort_at, 0.0, 0.1);
+	go_comfort_strength += (target - go_comfort_strength) * std::min<float>(elapsed / 0.1, 1.0f);
+	go_comfort_at = now;
 }
 #endif
 
@@ -3073,6 +3205,7 @@ int dqvr_get_input(struct dqvr_input_t *input)
 	{
 #if DQ_OCULUS_GO
 		go_reset_tilt_origin();
+		go_reset_control_state();
 #endif
 		return 0;
 	}
@@ -3102,6 +3235,13 @@ int dqvr_get_input(struct dqvr_input_t *input)
 		{
 			out[0] = dead_zone(state.currentState.x);
 			out[1] = dead_zone(state.currentState.y);
+#if DQ_OCULUS_GO
+			if (a == GO_TOUCHPAD)
+			{
+				out[0] = state.currentState.x;
+				out[1] = state.currentState.y;
+			}
+#endif
 		}
 	};
 	const auto value = [](Action a) {
@@ -3127,12 +3267,33 @@ int dqvr_get_input(struct dqvr_input_t *input)
 	stick(LEFT_STICK, input->left_stick);
 	stick(RIGHT_STICK, input->right_stick);
 #if DQ_OCULUS_GO
-	float tilt[2];
-	go_tilt_steering(tilt);
-	if (tilt[0] != 0 || tilt[1] != 0)
+	if (dqvr_settings()->go_flight_mode == 0)
 	{
-		input->right_stick[0] = std::clamp(input->right_stick[0] + tilt[0], -1.0f, 1.0f);
-		input->right_stick[1] = std::clamp(input->right_stick[1] + tilt[1], -1.0f, 1.0f);
+		float tilt[2];
+		go_tilt_steering(tilt);
+		if (tilt[0] != 0 || tilt[1] != 0)
+		{
+			input->right_stick[0] = std::clamp(input->right_stick[0] + tilt[0], -1.0f, 1.0f);
+			input->right_stick[1] = std::clamp(input->right_stick[1] + tilt[1], -1.0f, 1.0f);
+		}
+	}
+	else
+	{
+		float wrist[4];
+		go_tilt_steering(wrist);
+		input->go_thrust = wrist[2];
+		input->go_roll = wrist[3];
+		float pad[2];
+		stick(GO_TOUCHPAD, pad);
+		int touched = 0;
+		button(GO_TOUCHPAD_TOUCH, touched, nullptr);
+		go_relative_pad(touched != 0, pad, dqvr_settings()->go_flight_mode == 1 ? 1.0f : 1.5f, input->right_stick);
+		input->left_stick[0] = input->left_stick[1] = 0;
+		if (dqvr_settings()->go_flight_mode == 1)
+		{
+			std::copy(input->right_stick, input->right_stick + 2, input->go_slide);
+			input->right_stick[0] = input->right_stick[1] = 0;
+		}
 	}
 #endif
 	// The buttons (build 104: each giving the action the Controls page puts
@@ -3212,6 +3373,25 @@ int dqvr_get_input(struct dqvr_input_t *input)
 		if (!CONTROL_ACTIONS[a].held && b != automap)
 			input->action_pressed[a] = pressed_now[b];
 	}
+#if DQ_OCULUS_GO
+	if (set.go_flight_mode != 0)
+	{
+		// Back is the dedicated secondary/flare/menu gesture here, completely
+		// separate from the menu-screen Back and ordinary button bindings.
+		int down = 0;
+		button(GO_BACK, down, &input->go_back_pressed);
+		for (int a = 1; a < DQVR_DOS; ++a)
+			input->action[a] = input->action_pressed[a] = 0;
+		go_back_gesture(*input, down != 0, was_down[DQVR_BUTTON_RIGHT_STICK]);
+		const bool accepted = go_back.ready;
+		if (!accepted)
+			input->go_back_pressed = 0;
+		input->action[DQVR_DO_FIRE_SECONDARY] = accepted && down && !go_back.modified ? 1.0f : 0.0f;
+		input->go_boost = was_down[DQVR_BUTTON_LEFT_TRIGGER] && was_down[DQVR_BUTTON_RIGHT_STICK];
+		input->automap_tapped = 0;
+		go_update_comfort(*input);
+	}
+#endif
 	// The automap's button (Y unless changed): held AUTOMAP_HOLD_SECONDS,
 	// the automap (a tap in that hand says so), before it is let go (build
 	// 75); let go sooner, its own action (build 88: the next secondary
@@ -3220,6 +3400,10 @@ int dqvr_get_input(struct dqvr_input_t *input)
 		static double since = -1;
 		static bool held = false;
 		const double now = seconds_now();
+#if DQ_OCULUS_GO
+		if (set.go_flight_mode == 0)
+		{
+#endif
 		const int own = action_on(set, automap);
 		if (was_down[automap])
 		{
@@ -3247,11 +3431,21 @@ int dqvr_get_input(struct dqvr_input_t *input)
 			}
 			since = -1;
 		}
+#if DQ_OCULUS_GO
+		}
+#endif
 	}
 	// The menu button: a press is Escape (the game's menu); held, a
 	// screenshot or the look (track_menu).
 	int menu = 0;
 	button(MENU, menu, nullptr);
+#if DQ_OCULUS_GO
+	if (set.go_flight_mode != 0)
+	{
+		track_menu(false); // Back's flight gestures are not the menu-screen Back.
+		return 1;
+	}
+#endif
 	input->menu_pressed = track_menu(menu != 0);
 	return 1;
 }
@@ -3400,7 +3594,9 @@ constexpr float DEFAULT_HAZE_DISTANCE = 24.0f, DEFAULT_HAZE_STRENGTH = 0.756f;
 constexpr float DEFAULT_UNITS_PER_METER = 3.6f;
 constexpr dqvr_settings_t DEFAULTS{
 	DEFAULT_UNITS_PER_METER,
-	0,	// head_steering
+	0,   // head_steering
+	0,   // go_flight_mode: preserve the original Go wrist/stick controls
+	0,   // go_comfort_vignette
 	1,	// reticle
 	0.35f, 0.72f,	// reticle_size, reticle_opacity
 	0, 0, 0.36f,	// ship_wiggle, turn_roll, auto_level
@@ -3767,6 +3963,11 @@ void save_settings()
 	std::fprintf(f, "# The eye images' size as a percentage of the headset's recommended size (Graphics > Quality),\n"
 		"# from the next start: 100, 90, 85 or 80. Lower is softer but lighter on the GPU.\n"
 		"resolution=%d\n", settings.resolution);
+#if DQ_OCULUS_GO
+	std::fprintf(f, "# Oculus Go flight: 0 sticks/wrist tilt, 1 gaze with wrist thrust/roll and drag slide,\n"
+		"# 2 free-look pitch/yaw with the same wrist controls.\ngo_flight_mode=%d\n", settings.go_flight_mode);
+	std::fprintf(f, "# Optional peripheral dimming with strong bank/drag in the new flight profiles.\ngo_comfort_vignette=%d\n", settings.go_comfort_vignette);
+#endif
 	/* (Build 121: dev mode is the pilot's, in the pilot's file; an old dev_mode line is ignored.) */
 	std::fclose(f);
 }
@@ -3810,6 +4011,12 @@ void load_settings()
 		/* (Build 122; playtest: "Steer with your head should not be
 		 * available at all") Head steering stays off: an old head_steering
 		 * line is ignored, and none is written (its code kept). */
+#if DQ_OCULUS_GO
+		else if (k == "go_flight_mode")
+			settings.go_flight_mode = std::clamp(static_cast<int>(value), 0, 2);
+		else if (k == "go_comfort_vignette")
+			settings.go_comfort_vignette = value != 0;
+#endif
 		else if (k == "reticle")
 			settings.reticle = std::clamp(static_cast<int>(value), 0, 2);
 		else if (k == "ship_wiggle")
@@ -3938,6 +4145,9 @@ void load_settings()
 			settings.anti_aliasing = value >= 4 ? 4 : value >= 2 ? 2 : 0;
 	}
 	std::fclose(f);
+#if DQ_OCULUS_GO
+	settings.head_steering = settings.go_flight_mode == 1;
+#endif
 	if (!check_controls(settings))	// (build 104)
 		LOGI("dqvr: the controls in the settings were not each on a button of their own, or the automap was on a held one: put right");
 	if (version < SETTINGS_VERSION)
@@ -4093,6 +4303,7 @@ float steer(int axis, float error, float frametime)
 //   u_mode 3: a texture, opaque (the menus' panel; build 72)
 //   u_mode 4: a dot (u_color) with a dark rim, over the quad's uv (the pointer's)
 //   u_mode 5: a beam (u_color): soft across (uv x), fading along (uv y; the pointer's ray)
+//   u_mode 9: an optional comfort vignette, dark towards the view's edges.
 //   u_mode 7: a texture's brightness (its brightest channel) in u_color, opaque (build 103:
 //             the controls' reminder, grey whatever palette Rebirth drew it in)
 GLuint overlay_program = 0;
@@ -4162,6 +4373,12 @@ void main()
 		vec3 c = mix(u_color.rgb, vec3(0.05, 0.05, 0.07), rim);
 		float a = disc * mix(u_color.a, 0.75, rim);
 		o_color = vec4(c * a, a);
+	}
+	else if (u_mode == 9)
+	{
+		float r = length(v_ndc * vec2(1.0, 0.85));
+		float a = u_color.a * smoothstep(0.6, 1.35, r);
+		o_color = vec4(0.0, 0.0, 0.0, a);
 	}
 	else if (u_mode == 5)
 	{
@@ -6020,6 +6237,18 @@ void draw_curtain()
 	glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE_MINUS_SRC_ALPHA);
 }
 
+#if DQ_OCULUS_GO
+void draw_go_comfort()
+{
+	if (go_comfort_strength <= 0)
+		return;
+	static const std::vector<GLfloat> screen{
+		-1, -1, 0, 0, 0,  1, -1, 0, 0, 0,  -1, 1, 0, 0, 0,  1, 1, 0, 0, 0,
+	};
+	draw_overlay(GL_TRIANGLE_STRIP, screen, 9, IDENTITY, 0, 0, 0, go_comfort_strength);
+}
+#endif
+
 // --- Other screens: the level's end, menus, loading, on a panel --------------
 
 // Rebirth draws them as on a flat screen, which the headset doesn't show; it
@@ -6390,6 +6619,10 @@ void read_pointer()
 	bool menu = false;
 	pressed(MENU, &menu);
 	track_menu(menu);
+#if DQ_OCULUS_GO
+	go_reset_tilt_origin();
+	go_reset_control_state();
+#endif
 	// (Build 104) Waiting for a button for the Controls page: the first
 	// pressed (each once let go), nothing pointed at or pressed as a key; the
 	// triggers held as it ends left alone until let go (as from the game).
@@ -8212,12 +8445,42 @@ float dqvr_level_roll(float delta_degrees, int rolling, float frametime)
 
 void dqvr_set_head_steering(int on)
 {
+#if DQ_OCULUS_GO
+	on = on && dqvr_settings()->go_flight_mode == 1;
+#endif
 	dqvr_settings();
 	settings.head_steering = on != 0;
 	update_classic_settings();
 	body_valid = false;
 	save_settings();
 	LOGI("dqvr: %s steering", on ? "head" : "stick");
+}
+
+// Go's new controls are opt-in. Quest's former head-steering experiment stays
+// disabled, including for configurations imported from another device.
+void dqvr_set_go_flight_mode(int mode)
+{
+#if DQ_OCULUS_GO
+	dqvr_settings();
+	settings.go_flight_mode = std::clamp(mode, 0, 2);
+	dqvr_set_head_steering(settings.go_flight_mode == 1);
+	go_reset_tilt_origin();
+	go_reset_control_state();
+	session_log("Go flight: profile %d", settings.go_flight_mode);
+#else
+	(void)mode;
+#endif
+}
+
+void dqvr_set_go_comfort_vignette(int on)
+{
+#if DQ_OCULUS_GO
+	dqvr_settings();
+	settings.go_comfort_vignette = on != 0;
+	save_settings();
+#else
+	(void)on;
+#endif
 }
 
 // While cloaked, the cockpit seen through (build 86, dqvr.h; its drawing in
@@ -8494,6 +8757,9 @@ void dqvr_finish_eye(int eye)
 		if (!(look == LOOK_SPLIT_CLEAN || world_only))
 			draw_float_texts(eye);
 		draw_flash(eye);
+#if DQ_OCULUS_GO
+		draw_go_comfort();
+#endif
 		draw_curtain();
 		if (pointer_in_game_frame)
 			draw_menu_over_game(eye);
